@@ -1,0 +1,33 @@
+# GPU-accelerated compute
+torch==2.2.0
+torchvision==0.17.0
+torchaudio==2.2.0
+
+# Core ML libraries
+einops>=0.7.0
+timm>=0.9.0
+
+# Gaussian splatting
+gsplat
+
+# Rendering and utilities
+opencv-python-headless>=4.8.0
+numpy>=1.24.0
+
+# Training utilities
+tensorboard>=2.14.0
+wandb>=0.16.0
+
+# Video handling
+yt-dlp>=2023.12.0
+
+# Losses and metrics
+lpips>=0.1.4
+pytorch-msssim>=0.2.1
+
+# Visualization
+viser>=0.2.0
+plyfile>=1.0.0
+
+# Optional: Cosmos tokenizer (will use mock if not installed)
+# cosmos-tokenizer

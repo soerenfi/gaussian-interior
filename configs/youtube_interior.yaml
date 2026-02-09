@@ -1,0 +1,142 @@
+# YouTube Interior Video Configuration
+# Adapted from nuScenes for single-camera video with estimated poses
+
+# Data Loading
+dataset:
+  type: "youtube_video"
+  source: "youtube"  # Can be "youtube" or "local_video"
+  video_url: null  # User-provided YouTube URL
+  output_dir: "./data/youtube_cache"
+  
+  # Frame extraction
+  fps: 2  # Extract keyframes at 2 FPS (0.5s apart, similar to nuScenes)
+  keyframe_stride: 15  # Alternatively: extract every 15 frames if video is 30fps
+  
+  # Image preprocessing
+  image_size: [256, 448]  # H, W (16:9 aspect ratio)
+  
+  # Multi-view generation
+  num_views: 9  # Extract 9 frames as "camera viewpoints" around a keyframe
+  view_window: 1.0  # seconds around keyframe to extract from
+  
+  # Camera estimation
+  estimate_poses: true  # Estimate relative camera poses from video
+  pose_estimator: "colmap"  # "colmap", "depthanything", or "simple_temporal"
+  
+  # Camera model (estimate these or use defaults)
+  camera_fov_deg: 60.0  # Assumed horizontal FOV for YouTube camera
+  intrinsics: null  # Will be estimated from image size and FOV
+
+
+# Model Architecture
+model:
+  # Frozen encoders (same as original plan)
+  geometry_encoder:
+    type: "dinov2_vitb14"
+    freeze: true
+    input_size: 224
+    output_dim: 768
+    
+  appearance_encoder:
+    type: "cosmos_ci8x8"
+    freeze: true
+    output_dim: 16
+    
+  # Cross-view fusion
+  fusion:
+    num_layers: 4
+    hidden_dim: 256
+    num_heads: 8
+    window_size: null  # Full attention for small resolution
+    
+  # Splat decoder
+  decoder:
+    upsample_stages: 2  # 1/8 -> 1/4 -> 1/1
+    hidden_channels: [256, 128, 64, 32]
+    gaussian_params: 14  # depth, offset_xy, quat, scale, opacity, sh_rgb
+    max_depth: 50.0  # meters
+    min_depth: 0.1   # meters
+
+
+# Training
+training:
+  optimizer: "adamw"
+  lr: 1e-4
+  weight_decay: 0.01
+  batch_size: 1  # 1 keyframe = 9 extracted views
+  gradient_accumulation_steps: 1
+  
+  num_epochs: 100
+  steps_per_epoch: 100
+  total_steps: 10000
+  
+  warmup_steps: 500
+  lr_schedule: "cosine"
+  gradient_clip: 1.0
+  
+  mixed_precision: "bf16"
+  seed: 42
+
+
+# Loss Function
+loss:
+  photometric:
+    l1_weight: 0.8
+    ssim_weight: 0.2
+    lpips_weight: 0.0  # Enable after warmup
+  
+  regularization:
+    depth_smoothness_weight: 0.01
+    gaussian_scale_reg: 0.001
+    opacity_entropy_weight: 0.0
+    
+  # Cross-view consistency (same frame, different views)
+  cross_view_consistency: true
+  cross_view_weight: 0.5
+  
+  # Cross-temporal consistency (adjacent frames) - Phase 2
+  cross_temporal: false
+  temporal_weight: 0.3
+
+
+# Rendering
+rendering:
+  device: "cuda"
+  resolution: [256, 448]  # H, W (matches image size)
+  num_cameras: 9  # Render from 9 extracted viewpoints
+  
+  # Gaussian splatting params
+  require_grad_for_means: true
+  require_grad_for_quats: true
+  require_grad_for_scales: true
+  require_grad_for_opacities: true
+  require_grad_for_sh: true
+
+
+# Visualization & Checkpoint
+logging:
+  log_dir: "./logs"
+  checkpoint_dir: "./checkpoints"
+  save_frequency: 1000  # steps
+  log_frequency: 50
+  
+  # Viser visualization
+  viser_enabled: true
+  viser_port: 8080
+  viser_update_frequency: 500  # steps
+  
+  # Metrics
+  compute_psnr: true
+  compute_ssim: true
+  compute_lpips: false  # slow, enable selectively
+  
+  # Export
+  export_ply_frequency: 5000
+  export_video_frequency: 0  # disabled for now
+
+
+# Validation
+validation:
+  hold_out_views: 2  # Hold out 2 of 9 views for validation
+  compute_depth_accuracy: false  # No ground truth depth for YouTube
+  publication_quality_metrics: false  # Can enable for final evals
