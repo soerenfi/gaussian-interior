@@ -192,7 +192,7 @@ def main():
             opacity=decoder_out['opacity'],
             intrinsics=intrinsics,
             extrinsics=extrinsics,
-            offset_xy=decoder_out.get('offset', None),
+            offset_xy=decoder_out.get('offset_xy', None),
         )
         
         logger.info(f"[OK] Transformed to 3D:")

@@ -51,7 +51,7 @@ class GsplatRenderer(nn.Module):
         self,
         means: torch.Tensor,          # [N, 3] world-space positions
         quats: torch.Tensor,           # [N, 4] rotation quaternions (w,x,y,z)
-        scales: torch.Tensor,          # [N, 3] log-scale
+        scales: torch.Tensor,          # [N, 3] LINEAR scale (not log!)
         colors: torch.Tensor,          # [N, 3] RGB in [0,1]
         opacities: torch.Tensor,       # [N] opacity in [0,1]
         viewmats: torch.Tensor,        # [C, 4, 4] world-to-camera

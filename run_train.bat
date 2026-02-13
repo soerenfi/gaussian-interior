@@ -9,4 +9,4 @@ echo Python: %~dp0.venv\Scripts\python.exe
 python -c "import torch; print(f'torch={torch.__version__}, CUDA={torch.cuda.is_available()}'); from gsplat.cuda._backend import _C; print('gsplat CUDA backend: loaded')"
 echo ============================
 
-python train_with_viz.py --epochs 100 --lr 1e-3 %*
+python train_with_viz.py --epochs 500 --lr 1e-3 %*

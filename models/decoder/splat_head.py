@@ -225,18 +225,21 @@ class DepthToPosition:
         # Stack to [B, V, 3, H, W]
         positions_cam = torch.stack([x_cam, y_cam, z_cam], dim=2)
         
-        # Transform to ego frame: p_ego = R @ p_cam + t
-        rot = extrinsics[:, :, :3, :3]  # [B, V, 3, 3]
-        trans = extrinsics[:, :, :3, 3]  # [B, V, 3]
+        # Transform to world frame.
+        # Extrinsics are world-to-camera: p_cam = R @ p_world + t
+        # Invert to get camera-to-world: p_world = R^T @ p_cam - R^T @ t
+        R_w2c = extrinsics[:, :, :3, :3]  # [B, V, 3, 3]
+        t_w2c = extrinsics[:, :, :3, 3]   # [B, V, 3]
+        
+        R_inv = R_w2c.transpose(-2, -1)   # [B, V, 3, 3]  (R^T)
+        t_inv = -torch.matmul(R_inv, t_w2c.unsqueeze(-1)).squeeze(-1)  # [B, V, 3]
         
         # Reshape for batch matrix multiplication
         positions_cam_flat = positions_cam.reshape(b, v, 3, -1)  # [B, V, 3, H*W]
         
-        # Matrix mult: [B, V, 3, 3] @ [B, V, 3, H*W] -> [B, V, 3, H*W]
-        positions_ego_flat = torch.matmul(rot, positions_cam_flat)
-        
-        # Add translation
-        positions_ego_flat = positions_ego_flat + trans.unsqueeze(-1)
+        # p_world = R^T @ p_cam + (-R^T @ t)
+        positions_ego_flat = torch.matmul(R_inv, positions_cam_flat)
+        positions_ego_flat = positions_ego_flat + t_inv.unsqueeze(-1)
         
         # Reshape back
         positions_ego = positions_ego_flat.reshape(b, v, 3, h, w)

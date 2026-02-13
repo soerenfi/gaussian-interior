@@ -217,14 +217,15 @@ class COLMAPRunner:
         Path(sparse_path).parent.mkdir(parents=True, exist_ok=True)
         
         # 1. Feature extraction
-        logger.info("Running feature extraction...")
+        logger.info("Running feature extraction (single camera)...")
         cmd = [
             str(self.colmap_path),
             "feature_extractor",
             "--database_path", str(database_path),
             "--image_path", str(image_dir),
             "--ImageReader.camera_model", camera_model,
-            "--ImageReader.single_camera", "1",  # All images same camera
+            "--ImageReader.single_camera", "1",  # All images from same camera
+            "--ImageReader.camera_params", "",  # Let COLMAP estimate, but share across all
         ]
         logger.info(f"Running: {' '.join(cmd)}")
         result = subprocess.run(cmd, check=False)
@@ -233,12 +234,14 @@ class COLMAPRunner:
             raise RuntimeError("COLMAP feature extraction failed")
         logger.info("✓ Feature extraction complete")
         
-        # 2. Feature matching
-        logger.info("Running feature matching...")
+        # 2. Feature matching (sequential for video - uses temporal ordering)
+        logger.info("Running sequential feature matching (video-aware, 120s sequence)...")
         cmd = [
             str(self.colmap_path),
             "sequential_matcher",
             "--database_path", str(database_path),
+            "--SequentialMatching.overlap", "15",  # Match each frame with next 15 frames
+            "--SequentialMatching.quadratic_overlap", "1",  # Extra overlap for better coverage
         ]
         logger.info(f"Running: {' '.join(cmd)}")
         result = subprocess.run(cmd, check=False)
@@ -247,14 +250,25 @@ class COLMAPRunner:
             raise RuntimeError("COLMAP feature matching failed")
         logger.info("✓ Feature matching complete")
         
-        # 3. Mapper (SfM)
-        logger.info("Running mapper (SfM)...")
+        # 3. Mapper (SfM) with relaxed constraints for video
+        logger.info("Running mapper (SfM) with video-friendly parameters...")
         cmd = [
             str(self.colmap_path),
             "mapper",
             "--database_path", str(database_path),
             "--image_path", str(image_dir),
             "--output_path", str(Path(sparse_path).parent),
+            # Single camera constraints (all frames from same camera)
+            "--Mapper.multiple_models", "0",  # Only build one model
+            "--Mapper.ba_refine_focal_length", "1",
+            "--Mapper.ba_refine_principal_point", "0",  # Keep principal point fixed
+            "--Mapper.ba_refine_extra_params", "0",  # No distortion params
+            # Relax initialization constraints for forward-motion video
+            "--Mapper.init_min_tri_angle", "2.0",  # Reduce from default 16
+            "--Mapper.init_min_num_inliers", "50",  # Reduce from default 100
+            "--Mapper.init_max_error", "8",  # Increase from default 4
+            "--Mapper.abs_pose_min_num_inliers", "15",  # Reduce from default 30
+            "--Mapper.abs_pose_min_inlier_ratio", "0.15",  # Reduce from default 0.25
         ]
         logger.info(f"Running: {' '.join(cmd)}")
         result = subprocess.run(cmd, check=False)
@@ -473,7 +487,7 @@ def main():
     parser.add_argument(
         "--duration",
         type=float,
-        default=60,
+        default=120,
         help="Duration in seconds (longer = better COLMAP reconstruction)"
     )
     parser.add_argument(

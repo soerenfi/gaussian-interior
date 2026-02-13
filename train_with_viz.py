@@ -119,6 +119,46 @@ def save_rendered_image(rendered: torch.Tensor, epoch: int, view_idx: int, outpu
     logger.debug(f"Saved rendered image to {filepath}")
 
 
+def save_comparison_image(
+    gt: torch.Tensor,
+    rendered: torch.Tensor,
+    epoch: int,
+    view_idx: int,
+    output_dir: str = "outputs/comparisons",
+) -> None:
+    """Save side-by-side GT | Rendered comparison image.
+
+    Args:
+        gt: [H, W, 3] ground-truth tensor in [0, 1]
+        rendered: [H, W, 3] rendered tensor in [0, 1]
+        epoch: Epoch number
+        view_idx: View index
+        output_dir: Output directory
+    """
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
+
+    gt_np = (gt.clamp(0, 1).cpu().detach().numpy() * 255).astype(np.uint8)
+    rd_np = (rendered.clamp(0, 1).cpu().detach().numpy() * 255).astype(np.uint8)
+
+    # 2-pixel white separator
+    sep = np.full((gt_np.shape[0], 2, 3), 255, dtype=np.uint8)
+    combined = np.concatenate([gt_np, sep, rd_np], axis=1)
+
+    filepath = Path(output_dir) / f"epoch_{epoch:04d}_view_{view_idx:02d}.png"
+    Image.fromarray(combined).save(filepath)
+    logger.debug(f"Saved comparison image to {filepath}")
+
+
+def should_save_comparison(epoch: int) -> bool:
+    """Adaptive save frequency: dense early, sparse later."""
+    if epoch <= 20:
+        return True                   # every epoch for first 20
+    elif epoch <= 100:
+        return epoch % 10 == 0         # every 10 for 21-100
+    else:
+        return epoch % 25 == 0         # every 25 after that
+
+
 def save_gsplat_results(
     epoch: int,
     means_3d: torch.Tensor,
@@ -171,7 +211,7 @@ def main():
                         help="Path to video (not needed when using COLMAP frames)")
     parser.add_argument("--start-time", type=float, default=0.0)
     parser.add_argument("--duration", type=float, default=None)
-    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--epochs", type=int, default=500)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--lambda-l1", type=float, default=0.8)
     parser.add_argument("--lambda-ssim", type=float, default=0.2)
@@ -228,7 +268,16 @@ def main():
     logger.info(f"  Intrinsics: {intrinsics.shape} (COLMAP: {dataset.use_colmap})")
     logger.info(f"  Extrinsics: {extrinsics.shape}")
     if dataset.use_colmap:
-        logger.info(f"  Intrinsics K[0]:\n{intrinsics[0, 0]}")
+        # Sanity check: cx must be < image width, cy < image height
+        K0 = intrinsics[0, 0]
+        assert K0[0, 2] < target_size[1], (
+            f"INTRINSICS BUG: cx={K0[0,2]:.1f} >= width={target_size[1]}. "
+            "Intrinsics were NOT rescaled from COLMAP resolution to target resolution!"
+        )
+        assert K0[1, 2] < target_size[0], (
+            f"INTRINSICS BUG: cy={K0[1,2]:.1f} >= height={target_size[0]}."
+        )
+        logger.info(f"  Intrinsics K[0]:\n{K0}")
     
     # ======= SETUP MODELS =======
     logger.info("Setting up models...")
@@ -249,7 +298,18 @@ def main():
     logger.info("  Renderer backend: gsplat (CUDA)")
     
     optimizer = Adam(decoder.parameters(), lr=args.lr)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
+    # Warmup (5% of epochs) + cosine decay to eta_min (never fully reaches 0)
+    warmup_epochs = max(1, args.epochs // 20)
+    eta_min = args.lr * 0.01   # 1% of peak LR
+    warmup_scheduler = torch.optim.lr_scheduler.LinearLR(
+        optimizer, start_factor=0.01, end_factor=1.0, total_iters=warmup_epochs
+    )
+    cosine_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=args.epochs - warmup_epochs, eta_min=eta_min
+    )
+    scheduler = torch.optim.lr_scheduler.SequentialLR(
+        optimizer, schedulers=[warmup_scheduler, cosine_scheduler], milestones=[warmup_epochs]
+    )
     
     logger.info(f"[OK] Models ready, decoder: {sum(p.numel() for p in decoder.parameters())} params")
     
@@ -395,7 +455,7 @@ def main():
                 opacity=decoder_out['opacity'],
                 intrinsics=intrinsics_batch,
                 extrinsics=extrinsics_batch,
-                offset_xy=decoder_out.get('offset', None),
+                offset_xy=decoder_out.get('offset_xy', None),
             )
             
             # Compute loss
@@ -432,9 +492,9 @@ def main():
                 gt_image = images_batch[0, view_idx].permute(1, 2, 0)  # [H, W, 3]
                 rendered = rendered_all[view_idx]  # [H, W, 3]
                 
-                # Save rendered images every 10 epochs
-                if (epoch + 1) % 10 == 0 and view_idx < 2:
-                    save_rendered_image(rendered, epoch + 1, view_idx)
+                # Save GT vs rendered comparison (adaptive frequency)
+                if should_save_comparison(epoch + 1) and view_idx < 3:
+                    save_comparison_image(gt_image, rendered, epoch + 1, view_idx)
                 
                 l1_loss = F.l1_loss(rendered, gt_image)
                 ssim_loss = ssim(rendered.unsqueeze(0), gt_image.unsqueeze(0))
@@ -455,7 +515,11 @@ def main():
                 pred_depth = decoder_out['depth'][0]  # [V, 1, H, W]
                 pred_median = pred_depth.reshape(n_views, -1).median(dim=1).values  # [V]
                 depth_reg = F.l1_loss(pred_median, colmap_median_depths[:n_views])
-                batch_loss = batch_loss + 0.01 * depth_reg
+                # Also softly penalize depths exceeding COLMAP range
+                depth_max = colmap_median_depths[:n_views].max() * 2.0
+                pred_all_depth = pred_depth.reshape(-1)
+                excess = F.relu(pred_all_depth - depth_max).mean()
+                batch_loss = batch_loss + 0.05 * depth_reg + 0.02 * excess
             
             # Backward
             optimizer.zero_grad()
@@ -495,7 +559,7 @@ def main():
                     opacity=decoder_out['opacity'],
                     intrinsics=intrinsics_batch,
                     extrinsics=extrinsics_batch,
-                    offset_xy=decoder_out.get('offset', None),
+                    offset_xy=decoder_out.get('offset_xy', None),
                 )
                 # Merge all views for saving
                 all_means_save = gaussians['means_3d'][0].reshape(-1, 3)
@@ -525,7 +589,7 @@ def main():
                         opacity=decoder_out['opacity'],
                         intrinsics=intrinsics_batch,
                         extrinsics=extrinsics_batch,
-                        offset_xy=decoder_out.get('offset', None),
+                        offset_xy=decoder_out.get('offset_xy', None),
                     )
                     
                     # Merge ALL views into one cloud
